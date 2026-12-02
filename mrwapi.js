@@ -201,4 +201,17 @@ function autoForOrder(orderId) {
   if (!autoCreate()) return;
   setTimeout(() => createForOrder(orderId).catch(() => {}), 50);
 }
-module.exports = { status, configured, pointsByCP, findPoint, publicPoint, createForOrder, labelForOrder, cancelForOrder, labelPdf, testShipment, autoForOrder, splitAddress, phoneEs, buildTransm, parsePoints };
+/** Diagnóstico (solo admin): manda una operación SOAP tal cual y devuelve la respuesta. */
+async function raw(b = {}) {
+  const action = String(b.action || ''); if (!/^[A-Za-z]{3,40}$/.test(action)) throw httpErr(400, 'Acción no válida');
+  if (!configured()) throw httpErr(503, 'MRW no configurado');
+  const a = AUTH();
+  const env = `<?xml version="1.0" encoding="utf-8"?><soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/" xmlns:mrw="http://www.mrw.es/"><soap:Header><mrw:AuthInfo>`
+    + `<mrw:CodigoFranquicia>${x(a.franq)}</mrw:CodigoFranquicia><mrw:CodigoAbonado>${x(a.abon)}</mrw:CodigoAbonado><mrw:CodigoDepartamento>${x(a.dep)}</mrw:CodigoDepartamento>`
+    + `<mrw:UserName>${x(a.user)}</mrw:UserName><mrw:Password>${x(a.pass)}</mrw:Password></mrw:AuthInfo></soap:Header><soap:Body>${String(b.body || '')}</soap:Body></soap:Envelope>`;
+  const res = await fetch(URL_(), { method: 'POST', headers: { 'Content-Type': 'text/xml; charset=utf-8', SOAPAction: `"http://www.mrw.es/${action}"` }, body: env, signal: AbortSignal.timeout(30000) });
+  const text = await res.text();
+  return { status: res.status, text: text.replace(/<style>[\s\S]*?<\/style>/i, '').slice(0, 8000) };
+}
+const sample = (b = {}) => require('./mrw').config().then(cfg => ({ xml: buildTransm({ id: 'PRUEBA-1', delivery_type: b.delivery === 'punto' ? 'oficina' : 'domicilio', customer_name: 'Cliente Prueba ZAIAY', customer_email: '', customer_phone: '600000000', ship_line1: 'Calle Mayor 10', ship_line2: '2º A', ship_cp: '28013', ship_city: 'Madrid', ship_state: 'Madrid', weight_kg: 1, pickup_point: '{}' }, cfg) }));
+module.exports = { raw, sample, status, configured, pointsByCP, findPoint, publicPoint, createForOrder, labelForOrder, cancelForOrder, labelPdf, testShipment, autoForOrder, splitAddress, phoneEs, buildTransm, parsePoints };

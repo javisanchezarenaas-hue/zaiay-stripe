@@ -54,6 +54,8 @@ async function route(req, res) {
     if (m === 'GET' && p === '/api/admin/shipping-mrw') return send(res, 200, await mrw.config(), cors);
     if (m === 'PUT' && p === '/api/admin/shipping-mrw') return send(res, 200, await mrw.saveConfig(await readJson(req)), cors);
     if (m === 'GET' && p === '/api/admin/mrw-status') return send(res, 200, mrwapi.status(), cors);
+    if (m === 'POST' && p === '/api/admin/mrw-raw') return send(res, 200, await mrwapi.raw(await readJson(req, 200000)), cors);
+    if (m === 'GET' && p === '/api/admin/mrw-sample') return send(res, 200, await mrwapi.sample(q), cors);
     if (m === 'POST' && p === '/api/admin/mrw-test') return send(res, 200, await mrwapi.testShipment(await readJson(req)), cors);
     if (m === 'GET' && (g = /^\/api\/admin\/mrw-label\/([A-Za-z0-9]{6,20})$/.exec(p))) return pdf(res, await mrwapi.labelPdf(g[1]), 'etiqueta-mrw-' + g[1], cors);
     if (m === 'GET' && (g = /^\/api\/admin\/mrw-points\/(\d{5})$/.exec(p))) return send(res, 200, { points: (await mrwapi.pointsByCP(g[1])).map(mrwapi.publicPoint) }, cors);
