@@ -41,7 +41,11 @@ async function soap(action, body) {
     res = await fetch(URL_(), { method: 'POST', headers: { 'Content-Type': 'text/xml; charset=utf-8', SOAPAction: `"http://www.mrw.es/${action}"` }, body: env, signal: AbortSignal.timeout(30000) });
     text = await res.text();
   } catch (e) { throw httpErr(502, 'No se pudo conectar con MRW: ' + e.message); }
-  if (!res.ok) { const f = tag(text, 'faultstring') || tag(text, 'Text'); throw httpErr(502, 'MRW respondió con error' + (f ? ': ' + f : ` (${res.status})`)); }
+  if (!res.ok) {
+    const f = tag(text, 'faultstring') || tag(text, 'Text') || String(text || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 300);
+    console.error('[mrw soap]', action, res.status, String(text || '').slice(0, 1500));
+    throw httpErr(502, `MRW respondió con error (${res.status})` + (f ? ': ' + f : ''));
+  }
   return text;
 }
 
