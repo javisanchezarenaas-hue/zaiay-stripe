@@ -30,6 +30,7 @@ const LABEL = { urbano: 'Urbano', provincial: 'Provincial', regional: 'Regional'
 async function config() {
   const r = (await db.query(`SELECT value FROM meta WHERE key = 'mrw_config'`)).rows[0];
   let saved = {}; try { saved = r ? JSON.parse(r.value) : {}; } catch (e) {}
+  if (/^(no|off|false|0)$/i.test(process.env.ENVIO_MRW || '')) saved.enabled = false; // ENVIO_MRW=no en Render: envío fijo, sin MRW
   return { ...DEFAULT, ...saved, rates: { ...DEFAULT.rates, ...(saved.rates || {}) }, extra5: { ...DEFAULT.extra5, ...(saved.extra5 || {}) } };
 }
 const list = (v, len) => (Array.isArray(v) ? v : String(v || '').split(/[\s,;]+/)).map(x => String(x).trim()).filter(Boolean).filter(x => new RegExp(`^\\d{${len}}$`).test(x));
