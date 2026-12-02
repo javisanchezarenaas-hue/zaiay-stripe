@@ -209,9 +209,12 @@ async function raw(b = {}) {
   const env = `<?xml version="1.0" encoding="utf-8"?><soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/" xmlns:mrw="http://www.mrw.es/"><soap:Header><mrw:AuthInfo>`
     + `<mrw:CodigoFranquicia>${x(a.franq)}</mrw:CodigoFranquicia><mrw:CodigoAbonado>${x(a.abon)}</mrw:CodigoAbonado><mrw:CodigoDepartamento>${x(a.dep)}</mrw:CodigoDepartamento>`
     + `<mrw:UserName>${x(a.user)}</mrw:UserName><mrw:Password>${x(a.pass)}</mrw:Password></mrw:AuthInfo></soap:Header><soap:Body>${String(b.body || '')}</soap:Body></soap:Envelope>`;
-  const res = await fetch(URL_(), { method: 'POST', headers: { 'Content-Type': 'text/xml; charset=utf-8', SOAPAction: `"http://www.mrw.es/${action}"` }, body: env, signal: AbortSignal.timeout(30000) });
+  let res;
+  if (b.get) res = await fetch(URL_() + String(b.get), { signal: AbortSignal.timeout(30000) });
+  else if (b.soap12) res = await fetch(URL_(), { method: 'POST', headers: { 'Content-Type': `application/soap+xml; charset=utf-8; action="http://www.mrw.es/${action}"` }, body: env.replace('http://schemas.xmlsoap.org/soap/envelope/', 'http://www.w3.org/2003/05/soap-envelope'), signal: AbortSignal.timeout(30000) });
+  else res = await fetch(URL_(), { method: 'POST', headers: { 'Content-Type': 'text/xml; charset=utf-8', SOAPAction: `"http://www.mrw.es/${action}"`, ...(b.headers || {}) }, body: b.noDecl ? env.replace(/^<\?xml[^>]*\?>/, '') : env, signal: AbortSignal.timeout(30000) });
   const text = await res.text();
-  return { status: res.status, text: text.replace(/<style>[\s\S]*?<\/style>/i, '').slice(0, 8000) };
+  return { url: URL_(), status: res.status, text: text.replace(/<style>[\s\S]*?<\/style>/i, '').slice(0, 8000) };
 }
 const sample = (b = {}) => require('./mrw').config().then(cfg => ({ xml: buildTransm({ id: 'PRUEBA-1', delivery_type: b.delivery === 'punto' ? 'oficina' : 'domicilio', customer_name: 'Cliente Prueba ZAIAY', customer_email: '', customer_phone: '600000000', ship_line1: 'Calle Mayor 10', ship_line2: '2º A', ship_cp: '28013', ship_city: 'Madrid', ship_state: 'Madrid', weight_kg: 1, pickup_point: '{}' }, cfg) }));
 module.exports = { raw, sample, status, configured, pointsByCP, findPoint, publicPoint, createForOrder, labelForOrder, cancelForOrder, labelPdf, testShipment, autoForOrder, splitAddress, phoneEs, buildTransm, parsePoints };
