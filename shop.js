@@ -3,6 +3,7 @@ const db = require('./db');
 const { stripe, ensureCoupon } = require('./stripe');
 const { httpErr, num, eur, cents, send, corsHeaders } = require('./util');
 const orders = require('./orders');
+const mrw = require('./mrw');
 
 function cfg() {
   const pct = Math.min(90, Math.max(1, Number(process.env.DISCOUNT_PERCENT) || 10));
@@ -27,8 +28,9 @@ async function saveShippingSettings(b) {
   if (!isFinite(ship) || ship < 0 || ship > 100) throw httpErr(400, 'Coste de envío no válido');
   if (!isFinite(free) || free < 0 || free > 10000) throw httpErr(400, 'Importe de envío gratis no válido');
   for (const [k, v] of [['shipping_cents', cents(ship)], ['free_shipping_cents', cents(free)]]) { await db.query(`DELETE FROM meta WHERE key = $1`, [k]); await db.query(`INSERT INTO meta (key, value) VALUES ($1,$2)`, [k, String(v)]); }
-  return publicConfig();
+  return shippingAdmin();
 }
+async function shippingAdmin() { const s = await shippingSettings(); return { ...(await publicConfig()), shippingEur: eur(s.shipping) }; }
 /** Coste de envío para un importe de productos ya con descuento (céntimos). freeFrom = 0 desactiva el envío gratis. */
 function shippingFor(netCents, s) { return s.freeFrom > 0 && netCents >= s.freeFrom ? 0 : s.shipping; }
 function apiBase(req) {
@@ -36,13 +38,13 @@ function apiBase(req) {
   const proto = String(req.headers['x-forwarded-proto'] || 'http').split(',')[0];
   return `${proto}://${req.headers.host}`;
 }
-async function publicConfig() { const c = cfg(), s = await shippingSettings(); return { discountPercent: c.percent, shippingEur: eur(s.shipping), freeShippingFromEur: eur(s.freeFrom), shippingText: 'Envíos a toda España', currency: 'EUR' }; }
+async function publicConfig() { const c = cfg(), s = await shippingSettings(), m = await mrw.config(); return { pickupPoints: !!(m.enabled && m.pointEnabled && (m.pointMode !== 'puntos' || require('./mrwapi').configured())), pickupMode: m.pointMode || 'oficina', pointDiscountEur: m.pointDiscount, shippingMode: m.enabled ? 'mrw' : 'fijo', discountPercent: c.percent, shippingEur: eur(m.enabled ? Math.round(m.rates.urbano[0] * 100) : s.shipping), freeShippingFromEur: eur(s.freeFrom), shippingText: 'Envíos a toda España', currency: 'EUR' }; }
 
 /** includeInactive = vista de admin (con cantidades). La vista pública solo dice si cada talla está disponible. */
 async function catalog(req, { includeInactive = false } = {}) {
   const base = apiBase(req);
   const cats = (await db.query(`SELECT id, slug, name, blurb FROM categories ORDER BY position, name`)).rows;
-  const prods = (await db.query(`SELECT p.id, p.category_id, p.name, p.material, p.price_cents, p.note, p.active, c.slug AS cat_slug FROM products p JOIN categories c ON c.id = p.category_id ${includeInactive ? '' : 'WHERE p.active = 1'} ORDER BY p.position, p.created_at`)).rows;
+  const prods = (await db.query(`SELECT p.id, p.category_id, p.name, p.material, p.price_cents, p.note, p.active, p.weight_grams, c.slug AS cat_slug FROM products p JOIN categories c ON c.id = p.category_id ${includeInactive ? '' : 'WHERE p.active = 1'} ORDER BY p.position, p.created_at`)).rows;
   const sizes = (await db.query(`SELECT product_id, size, stock FROM product_sizes ORDER BY position`)).rows;
   const imgs = (await db.query(`SELECT product_id, url FROM product_images ORDER BY position`)).rows;
   const sz = {}, im = {};
@@ -50,10 +52,10 @@ async function catalog(req, { includeInactive = false } = {}) {
   imgs.forEach(i => (im[i.product_id] = im[i.product_id] || []).push(i.url.startsWith('/api/images/') ? base + i.url : i.url));
   const products = prods.map(p => {
     const s = sz[p.id] || [], total = s.reduce((a, x) => a + x.stock, 0);
-    return { id: p.id, name: p.name, category: p.cat_slug, categoryId: p.category_id, material: p.material, price: eur(p.price_cents), priceCents: num(p.price_cents), note: p.note, active: !!num(p.active), sizes: s, images: im[p.id] || [], totalStock: total, soldOut: total <= 0 };
+    return { weightGrams: num(p.weight_grams), defaultWeightGrams: mrw.defaultWeight(p), id: p.id, name: p.name, category: p.cat_slug, categoryId: p.category_id, material: p.material, price: eur(p.price_cents), priceCents: num(p.price_cents), note: p.note, active: !!num(p.active), sizes: s, images: im[p.id] || [], totalStock: total, soldOut: total <= 0 };
   });
   if (includeInactive) return { categories: cats, products };
-  return { categories: cats, products: products.map(p => ({ ...p, sizes: p.sizes.map(s => ({ size: s.size, available: s.stock > 0 })), totalStock: undefined, low: !p.soldOut && p.totalStock <= 3 })) };
+  return { categories: cats, products: products.map(p => ({ ...p, weightGrams: undefined, defaultWeightGrams: undefined, sizes: p.sizes.map(s => ({ size: s.size, available: s.stock > 0 })), totalStock: undefined, low: !p.soldOut && p.totalStock <= 3 })) };
 }
 
 async function validateCode(code) {
@@ -102,9 +104,36 @@ async function checkout(req, body) {
   if (body.code && !v.valid) throw httpErr(400, 'Código de descuento no válido', { code: 'bad_code' });
   const subtotal = lines.reduce((a, l) => a + l.qty * l.unit, 0);
   const net = subtotal - (v.valid ? Math.round(subtotal * v.percent / 100) : 0);
-  const shipCents = shippingFor(net, await shippingSettings());
-  params.shipping_options = [{ shipping_rate_data: { type: 'fixed_amount', display_name: shipCents ? 'Envío a toda España' : 'Envío gratis a toda España', fixed_amount: { amount: shipCents, currency: 'eur' } } }];
+  const ss = await shippingSettings(), mc = await mrw.config();
+  let shipCents, shipName = '';
+  if (mc.enabled) {
+    const punto = body.delivery === 'punto';
+    const qt = await mrw.quote(mc, body.postalCode, lines.map(l => ({ id: l.id, qty: l.qty })), net, ss.freeFrom, punto ? 'punto' : 'domicilio');
+    if (qt.error) throw httpErr(400, qt.error, { code: 'postal_code' });
+    shipCents = qt.shippingCents; shipName = qt.free ? 'Envío gratis MRW' : `Envío MRW · ${qt.zoneLabel} (hasta ${mc.tiers.find(t => qt.weightKg <= t) || qt.weightKg} kg)`;
+    params.metadata.postal_code = qt.postalCode; params.metadata.ship_zone = qt.zone; params.metadata.weight_kg = qt.weightKg; params.metadata.delivery = qt.delivery;
+    if (punto && mc.pointMode !== 'puntos') {
+      if (!mc.pointEnabled) throw httpErr(400, 'La recogida en oficina MRW no está disponible ahora mismo. Elige envío a domicilio.', { code: 'pickup' });
+      if (!qt.office) throw httpErr(400, 'No hay oficina MRW para el código postal ' + qt.postalCode + '. Elige envío a domicilio.', { code: 'pickup' });
+      params.metadata.delivery = 'oficina';
+      params.metadata.pickup_point = JSON.stringify({ mode: 'oficina', franq: qt.office.franq, cp: qt.postalCode });
+      shipName = (qt.free ? 'Gratis · ' : '') + 'Recogida en oficina MRW (te avisan al llegar)';
+      params.custom_text = { submit: { message: 'Recogerás tu pedido en la oficina MRW de tu zona. MRW te avisará por SMS y email, con la dirección, cuando llegue. Pon tu dirección y móvil correctos: con ellos MRW elige tu oficina y te avisa.' } };
+    } else if (punto) {
+      const api = require('./mrwapi');
+      if (!mc.pointEnabled || !api.configured()) throw httpErr(400, 'La recogida en punto MRW no está disponible ahora mismo. Elige envío a domicilio.', { code: 'pickup' });
+      let pt; try { pt = await api.findPoint(qt.postalCode, body.pickupPoint); } catch (e) { throw httpErr(502, 'No se pudo comprobar el punto MRW. Inténtalo de nuevo.', { code: 'pickup' }); }
+      if (!pt) throw httpErr(400, 'Elige un punto MRW de la lista', { code: 'pickup' });
+      const addr = [pt.street, pt.resto, [pt.cp, pt.city].filter(Boolean).join(' ')].filter(Boolean).join(', ');
+      params.metadata.pickup_point = JSON.stringify({ code: pt.code, type: pt.type, franq: pt.franq, name: pt.name, street: pt.street, resto: pt.resto, cp: pt.cp, city: pt.city }).slice(0, 500);
+      shipName = (qt.free ? 'Gratis · ' : '') + `Recogida en punto MRW · ${pt.name}`.slice(0, 90);
+      delete params.shipping_address_collection; params.billing_address_collection = 'required';
+      params.custom_text = { submit: { message: `Recogerás tu pedido en el punto MRW «${pt.name}» (${addr}). Te avisaremos cuando llegue.`.slice(0, 1000) } };
+    }
+  } else shipCents = shippingFor(net, ss);
+  params.shipping_options = [{ shipping_rate_data: { type: 'fixed_amount', display_name: shipName || (shipCents ? 'Envío a toda España' : 'Envío gratis a toda España'), fixed_amount: { amount: shipCents, currency: 'eur' } } }];
   if (v.valid) { params.discounts = [{ coupon: await ensureCoupon(v.percent) }]; params.metadata.discount_code = v.code; params.payment_intent_data.metadata.discount_code = v.code; }
+  Object.assign(params.payment_intent_data.metadata, { delivery: params.metadata.delivery, postal_code: params.metadata.postal_code });
   const s = await stripe('POST', '/v1/checkout/sessions', params);
   return { url: s.url, id: s.id };
 }
@@ -118,6 +147,30 @@ async function checkoutInfo(sessionId) {
     order = r.order;
   }
   return { status: order.status === 'sin_stock' ? 'sin_stock' : 'paid', order: { id: order.id, total: order.total, email: order.customer.email, items: order.items } };
+}
+
+/** Presupuesto de envío para el carrito (código postal + prendas). */
+async function shippingQuote(b) {
+  const mc = await mrw.config(), ss = await shippingSettings();
+  const items = (Array.isArray(b.items) ? b.items : []).slice(0, 40).map(i => ({ id: String(i.id || ''), qty: Math.max(1, Math.min(50, Math.floor(Number(i.qty) || 1))) }));
+  let sub = 0;
+  for (const i of items) { const r = (await db.query(`SELECT price_cents FROM products WHERE id = $1`, [i.id])).rows[0]; if (r) sub += num(r.price_cents) * i.qty; }
+  const v = b.code ? await validateCode(b.code) : { valid: false };
+  const net = sub - (v.valid ? Math.round(sub * v.percent / 100) : 0);
+  if (!mc.enabled) { const s = shippingFor(net, ss); return { mode: 'fijo', shipping: eur(s), free: s === 0 }; }
+  const qt = await mrw.quote(mc, b.postalCode, items, net, ss.freeFrom, b.delivery === 'punto' ? 'punto' : 'domicilio');
+  if (qt.error) return { mode: 'mrw', error: qt.error };
+  return { mode: 'mrw', postalCode: qt.postalCode, zone: qt.zone, zoneLabel: qt.zoneLabel, weightKg: qt.weightKg, shipping: eur(qt.shippingCents), fullPrice: eur(qt.priceCents), free: qt.free,
+    delivery: qt.delivery, home: eur(qt.homeCents), point: eur(qt.pointCents), pickupMode: mc.pointMode || 'oficina', officeAvailable: !!qt.office,
+    pickupPoints: !!(mc.pointEnabled && (mc.pointMode !== 'puntos' || require('./mrwapi').configured())) };
+}
+
+/** Puntos MRW cerca de un código postal (para que la clienta elija). */
+async function mrwPoints(cp) {
+  const mc = await mrw.config(), api = require('./mrwapi');
+  if (!mc.enabled || !mc.pointEnabled || mc.pointMode !== 'puntos' || !api.configured()) return { available: false, points: [] };
+  try { return { available: true, points: (await api.pointsByCP(cp)).map(api.publicPoint) }; }
+  catch (e) { if (e.status === 400) throw e; return { available: true, error: 'No se pudieron cargar los puntos MRW. Inténtalo de nuevo o elige envío a domicilio.', points: [] }; }
 }
 
 /** Aviso de reposición: guarda el email para avisar cuando vuelva una talla agotada. */
@@ -138,4 +191,4 @@ async function serveImage(req, res, id) {
   res.writeHead(200, { 'Content-Type': r.mime, 'Cache-Control': 'public, max-age=31536000, immutable', 'Cross-Origin-Resource-Policy': 'cross-origin', ...corsHeaders(req) });
   res.end(Buffer.from(r.data));
 }
-module.exports = { cfg, apiBase, publicConfig, shippingSettings, saveShippingSettings, shippingFor, catalog, validateCode, checkout, checkoutInfo, serveImage, stockAlert };
+module.exports = { shippingAdmin, cfg, apiBase, publicConfig, shippingSettings, saveShippingSettings, shippingFor, catalog, validateCode, checkout, checkoutInfo, serveImage, stockAlert, shippingQuote, mrwPoints };

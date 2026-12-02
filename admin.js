@@ -95,11 +95,13 @@ async function cleanProduct(b) {
   });
   const images = (Array.isArray(b.images) ? b.images : []).map(x => String(x).trim()).filter(Boolean).slice(0, 12);
   if (images.some(x => x.length > 2048 || !/^(https?:\/\/|\/api\/images\/|images\/)/.test(x))) throw httpErr(400, 'Imagen no válida');
-  return { name, price_cents: cents(price), category_id: cat.id, material: String(b.material || '').slice(0, 200), note: String(b.note || '').slice(0, 200), active: b.active === false || b.active === 0 ? 0 : 1, sizes, images };
+  const wkg = b.weightKg === undefined || b.weightKg === '' || b.weightKg === null ? 0 : Number(b.weightKg);
+  if (!isFinite(wkg) || wkg < 0 || wkg > 30) throw httpErr(400, 'Peso no válido (en kg, por ejemplo 0.3)');
+  return { weight_grams: Math.round(wkg * 1000), name, price_cents: cents(price), category_id: cat.id, material: String(b.material || '').slice(0, 200), note: String(b.note || '').slice(0, 200), active: b.active === false || b.active === 0 ? 0 : 1, sizes, images };
 }
 async function writeProduct(q, id, p, now) {
   const old = {}; (await q(`SELECT size, stock FROM product_sizes WHERE product_id = $1`, [id])).rows.forEach(r => (old[r.size] = num(r.stock)));
-  await q(`UPDATE products SET category_id=$1, name=$2, material=$3, price_cents=$4, note=$5, active=$6, updated_at=$7 WHERE id=$8`, [p.category_id, p.name, p.material, p.price_cents, p.note, p.active, now, id]);
+  await q(`UPDATE products SET category_id=$1, name=$2, material=$3, price_cents=$4, note=$5, active=$6, updated_at=$7, weight_grams=$9 WHERE id=$8`, [p.category_id, p.name, p.material, p.price_cents, p.note, p.active, now, id, p.weight_grams]);
   await q(`DELETE FROM product_sizes WHERE product_id = $1`, [id]);
   for (let i = 0; i < p.sizes.length; i++) {
     const s = p.sizes[i]; await q(`INSERT INTO product_sizes (product_id, size, stock, position) VALUES ($1,$2,$3,$4)`, [id, s.size, s.stock, i]);
@@ -168,8 +170,8 @@ async function uploadImage(req) {
 async function exportOrders(req, res, query) {
   const all = (await listOrders({ ...query, limit: 100, page: 1 })), list = [];
   for (let p = 1; p <= Math.ceil(all.total / 100); p++) list.push(...(await listOrders({ ...query, limit: 100, page: p })).orders);
-  const rows = list.map(o => [o.id, fmtDateEs(o.date), o.status, o.customer.name, o.customer.email, o.customer.phone, o.customer.address, o.items.map(i => `${i.quantity} x ${i.name} (talla ${i.size})`).join('\n'), o.subtotal, o.discount, o.shipping, o.total, o.discountCode, o.paymentIntent, o.note, o.ambassador]);
-  const cols = [['Pedido', 16], ['Fecha', 17], ['Estado', 13], ['Cliente', 22], ['Email', 28], ['Teléfono', 15], ['Dirección', 38], ['Productos', 42], ['Subtotal', 12, 1], ['Descuento', 12, 1], ['Envío', 10, 1], ['Total', 12, 1], ['Código', 12], ['Payment Intent', 30], ['Nota', 30], ['Embajadora', 14]].map(([title, width, money]) => ({ title, width, money: !!money }));
+  const rows = list.map(o => [o.id, fmtDateEs(o.date), o.status, o.customer.name, o.customer.email, o.customer.phone, o.customer.address, o.items.map(i => `${i.quantity} x ${i.name} (talla ${i.size})`).join('\n'), o.subtotal, o.discount, o.shipping, o.total, o.discountCode, o.paymentIntent, o.note, o.ambassador, o.delivery === 'punto' ? 'Punto MRW: ' + (o.pickupPoint ? o.pickupPoint.name + ' (' + o.pickupPoint.address + ')' : '') : 'Domicilio', o.mrw.envio]);
+  const cols = [['Pedido', 16], ['Fecha', 17], ['Estado', 13], ['Cliente', 22], ['Email', 28], ['Teléfono', 15], ['Dirección', 38], ['Productos', 42], ['Subtotal', 12, 1], ['Descuento', 12, 1], ['Envío', 10, 1], ['Total', 12, 1], ['Código', 12], ['Payment Intent', 30], ['Nota', 30], ['Embajadora', 14], ['Entrega', 34], ['Envío MRW', 16]].map(([title, width, money]) => ({ title, width, money: !!money }));
   const buf = buildXlsx({ sheetName: query.code === '1' ? 'Pedidos con código' : 'Pedidos', columns: cols, rows });
   res.writeHead(200, { 'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'Content-Disposition': `attachment; filename="zaiay-${query.code === '1' ? 'pedidos-codigo' : 'pedidos'}.xlsx"`, 'Cache-Control': 'no-store', ...corsHeaders(req) });
   res.end(buf);

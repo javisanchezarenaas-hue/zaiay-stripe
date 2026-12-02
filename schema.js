@@ -29,6 +29,21 @@ const ALTERS = [
   `ALTER TABLE orders ADD COLUMN ambassador_percent REAL NOT NULL DEFAULT 0`,
   `ALTER TABLE orders ADD COLUMN delivered_at TEXT`,
   `ALTER TABLE orders ADD COLUMN commission_payout_id TEXT NOT NULL DEFAULT ''`,
+  `ALTER TABLE products ADD COLUMN weight_grams INTEGER NOT NULL DEFAULT 0`,
+  `ALTER TABLE orders ADD COLUMN delivery_type TEXT NOT NULL DEFAULT 'domicilio'`,
+  `ALTER TABLE orders ADD COLUMN pickup_point TEXT NOT NULL DEFAULT ''`,
+  `ALTER TABLE orders ADD COLUMN ship_line1 TEXT NOT NULL DEFAULT ''`,
+  `ALTER TABLE orders ADD COLUMN ship_line2 TEXT NOT NULL DEFAULT ''`,
+  `ALTER TABLE orders ADD COLUMN ship_cp TEXT NOT NULL DEFAULT ''`,
+  `ALTER TABLE orders ADD COLUMN ship_city TEXT NOT NULL DEFAULT ''`,
+  `ALTER TABLE orders ADD COLUMN ship_state TEXT NOT NULL DEFAULT ''`,
+  `ALTER TABLE orders ADD COLUMN weight_kg REAL NOT NULL DEFAULT 0`,
+  `ALTER TABLE orders ADD COLUMN mrw_envio TEXT NOT NULL DEFAULT ''`,
+  `ALTER TABLE orders ADD COLUMN mrw_solicitud TEXT NOT NULL DEFAULT ''`,
+  `ALTER TABLE orders ADD COLUMN mrw_env TEXT NOT NULL DEFAULT ''`,
+  `ALTER TABLE orders ADD COLUMN mrw_error TEXT NOT NULL DEFAULT ''`,
+  `ALTER TABLE orders ADD COLUMN mrw_message TEXT NOT NULL DEFAULT ''`,
+  `ALTER TABLE orders ADD COLUMN mrw_at TEXT`,
 ];
 module.exports = { migrate: async () => {
   for (const s of DDL) await db.query(s);

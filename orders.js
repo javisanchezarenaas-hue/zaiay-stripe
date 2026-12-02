@@ -28,6 +28,8 @@ async function hydrate(row) {
     items: items.map(i => ({ productId: i.product_id, name: i.product_name, size: i.size, quantity: num(i.quantity), unitPrice: eur(i.unit_price_cents), total: eur(i.total_cents) })),
     subtotal: eur(row.subtotal_cents), discount: eur(row.discount_cents), shipping: eur(row.shipping_cents), total: eur(row.total_cents),
     discountCode: row.discount_code, note: row.note, restocked: !!num(row.restocked), refunded: eur(row.refunded_cents), ambassador: row.ambassador_code || '', deliveredAt: row.delivered_at || null,
+    delivery: row.delivery_type || 'domicilio', pickupPoint: (() => { try { const p = JSON.parse(row.pickup_point || 'null'); if (p && p.mode === 'oficina') return { code: p.franq, name: 'Oficina MRW ' + p.franq, address: 'La oficina MRW que reparte en el CP ' + p.cp, office: true }; return p && p.code ? { code: p.code, name: p.name, address: [p.street, p.resto, [p.cp, p.city].filter(Boolean).join(' ')].filter(Boolean).join(', ') } : null; } catch (e) { return null; } })(),
+    mrw: { envio: row.mrw_envio || '', solicitud: row.mrw_solicitud || '', env: row.mrw_env || '', error: row.mrw_error || '', message: row.mrw_message || '', at: row.mrw_at || null },
   };
 }
 const orderBySession = async sid => hydrate((await db.query(`SELECT * FROM orders WHERE stripe_session_id = $1`, [sid])).rows[0]);
@@ -45,9 +47,10 @@ async function persist(c, withStock) {
         [uid(), c.email, c.name, c.phone, c.address, now]);
       customerId = r.rows[0].id;
     }
-    await q(`INSERT INTO orders (id,stripe_session_id,payment_intent,customer_id,customer_email,customer_name,customer_phone,shipping_address,status,subtotal_cents,discount_cents,shipping_cents,total_cents,discount_code,note,restocked,created_at,updated_at,ambassador_code,ambassador_percent)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$17,$18,$19)`,
-      [c.id, c.sessionId, c.pi, customerId, c.email, c.name, c.phone, c.address, withStock ? 'pagado' : 'sin_stock', c.subtotal, c.discount, c.shipping, c.total, c.code, withStock ? '' : 'Sin stock al confirmar el pago.', withStock ? 0 : 1, now, c.amb || '', c.ambPct || 0]);
+    await q(`INSERT INTO orders (id,stripe_session_id,payment_intent,customer_id,customer_email,customer_name,customer_phone,shipping_address,status,subtotal_cents,discount_cents,shipping_cents,total_cents,discount_code,note,restocked,created_at,updated_at,ambassador_code,ambassador_percent,delivery_type,pickup_point,ship_line1,ship_line2,ship_cp,ship_city,ship_state,weight_kg)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27)`,
+      [c.id, c.sessionId, c.pi, customerId, c.email, c.name, c.phone, c.address, withStock ? 'pagado' : 'sin_stock', c.subtotal, c.discount, c.shipping, c.total, c.code, withStock ? '' : 'Sin stock al confirmar el pago.', withStock ? 0 : 1, now, c.amb || '', c.ambPct || 0,
+        c.delivery || 'domicilio', c.pickup || '', c.line1 || '', c.line2 || '', c.cp || '', c.city || '', c.state || '', c.kg || 0]);
     for (const it of c.items) {
       const pr = await q(`SELECT name FROM products WHERE id = $1`, [it.id]);
       await q(`INSERT INTO order_items (id,order_id,product_id,product_name,size,quantity,unit_price_cents,total_cents) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
@@ -79,6 +82,8 @@ async function processPaidSession(sessionId, source = 'webhook') {
     subtotal: num(s.amount_subtotal), discount: num(td.amount_discount), shipping: num(td.amount_shipping), total: num(s.amount_total),
     code: (s.metadata && s.metadata.discount_code) || '', items,
     amb: (s.metadata && s.metadata.ambassador) || '', ambPct: Number(s.metadata && s.metadata.ambassador_percent) || 0,
+    delivery: s.metadata && ['punto', 'oficina'].includes(s.metadata.delivery) ? s.metadata.delivery : 'domicilio', pickup: (s.metadata && s.metadata.pickup_point) || '',
+    line1: a.line1 || '', line2: a.line2 || '', cp: String(a.postal_code || '').replace(/\s+/g, ''), city: a.city || '', state: a.state || '', kg: Number(s.metadata && s.metadata.weight_kg) || 0,
   };
   try { await persist(c, true); }
   catch (e) {
@@ -90,7 +95,9 @@ async function processPaidSession(sessionId, source = 'webhook') {
     catch (re) { note = 'REEMBOLSO PENDIENTE (hazlo en Stripe): ' + re.message; console.error('[refund]', c.id, re.message); }
     await db.query(`UPDATE orders SET note = $1 WHERE id = $2`, [note, c.id]);
   }
+  try { const w = await require('./mrw').addressWarning(s.metadata, a.postal_code); if (w) await db.query(`UPDATE orders SET note = CASE WHEN note = '' THEN CAST($1 AS TEXT) ELSE note || ' ' || CAST($1 AS TEXT) END WHERE id = $2`, [w, c.id]); } catch (e) { console.error('[mrw]', e.message); }
   console.log(`[order] ${c.id} registrado (${source})`);
+  try { const st = (await db.query(`SELECT status FROM orders WHERE id = $1`, [c.id])).rows[0]; if (st && st.status === 'pagado') require('./mrwapi').autoForOrder(c.id); } catch (e) { console.error('[mrw auto]', e.message); }
   return { order: await orderBySession(sessionId), created: true };
 }
 
