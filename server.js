@@ -102,7 +102,7 @@ const server = http.createServer((req, res) => {
 server.headersTimeout = 20000; server.requestTimeout = 60000;
 
 (async () => {
-  await db.init(); await migrate(); await seed.run(); await seed.syncImages(); await seed.ensureSizes(); await seed.applyInventory();
+  await db.init(); await migrate(); await seed.run(); await seed.syncImages(); await seed.ensureSizes(); await seed.applyInventory(); await seed.addNewProducts();
   const port = process.env.PORT || 3000;
   server.listen(port, '0.0.0.0', () => console.log(`ZAIAY API escuchando en :${port} (db: ${db.driver()})`));
 })().catch(e => { console.error('Arranque fallido:', e.message); process.exit(1); });

@@ -60,7 +60,12 @@ async function catalog(req, { includeInactive = false } = {}) {
 
 async function validateCode(code) {
   const c = cfg(), up = String(code || '').trim().toUpperCase();
-  return c.codes.includes(up) ? { valid: true, code: up, percent: c.percent } : { valid: false, percent: 0 };
+  const off = String(((await db.query(`SELECT value FROM meta WHERE key = 'disabled_codes'`)).rows[0] || {}).value || '').split(',').map(x => x.trim().toUpperCase()).filter(Boolean);
+  if (c.codes.includes(up) && !off.includes(up)) return { valid: true, code: up, percent: c.percent };
+  // El código de una embajadora activa también vale como descuento y le asigna la venta.
+  const amb = await require('./ambassadors').forCheckout(up);
+  if (amb) return { valid: true, code: amb.code, percent: c.percent, ambassador: amb.code };
+  return { valid: false, percent: 0 };
 }
 
 async function checkout(req, body) {
@@ -92,7 +97,7 @@ async function checkout(req, body) {
     return { quantity: l.qty, price_data: { currency: 'eur', unit_amount: l.unit, product_data: { name: `${l.name} — Talla ${l.size}`, description: `ID ${l.id} · Talla ${l.size} · ${l.qty} x ${(l.unit / 100).toFixed(2)} € = ${(l.qty * l.unit / 100).toFixed(2)} €`, images: image ? [image] : undefined, metadata: { product_id: l.id, product_name: l.name, size: l.size, quantity: l.qty } } } };
   });
   meta.item_count = n;
-  const amb = await require('./ambassadors').forCheckout(body.ref);
+  let amb = await require('./ambassadors').forCheckout(body.ref);
   if (amb) { meta.ambassador = amb.code; meta.ambassador_percent = amb.percent; }
   const params = {
     mode: 'payment', locale: 'es', line_items: lineItems,
@@ -102,6 +107,10 @@ async function checkout(req, body) {
   };
   const v = body.code ? await validateCode(body.code) : { valid: false };
   if (body.code && !v.valid) throw httpErr(400, 'Código de descuento no válido', { code: 'bad_code' });
+  if (v.ambassador && (!amb || amb.code !== v.ambassador)) {
+    amb = await require('./ambassadors').forCheckout(v.ambassador);
+    if (amb) for (const m of [params.metadata, params.payment_intent_data.metadata]) { m.ambassador = amb.code; m.ambassador_percent = amb.percent; }
+  }
   const subtotal = lines.reduce((a, l) => a + l.qty * l.unit, 0);
   const net = subtotal - (v.valid ? Math.round(subtotal * v.percent / 100) : 0);
   const ss = await shippingSettings(), mc = await mrw.config();

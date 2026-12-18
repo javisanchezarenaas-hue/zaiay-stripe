@@ -82,4 +82,33 @@ async function applyInventory() {
   console.log('[seed] recuento de inventario 23-11-2026 aplicado');
   return true;
 }
-module.exports = { run, syncImages, ensureSizes, applyInventory };
+/** Novedades 18-12-2026: añade las prendas nuevas (con su stock y fotos) arriba del catálogo, y el código de Nerea. Una sola vez. */
+const NEW_KEY = 'new_2026_12_18';
+async function addNewProducts() {
+  if ((await db.query(`SELECT value FROM meta WHERE key = $1`, [NEW_KEY])).rows.length) return false;
+  const NEW = require('./productos-2026-12-18.json'), now = iso();
+  await db.tx(async q => {
+    for (let i = 0; i < NEW.length; i++) {
+      const p = NEW[i];
+      if ((await q(`SELECT 1 FROM products WHERE id = $1`, [p.id])).rows.length) continue;
+      const cat = (await q(`SELECT id FROM categories WHERE slug = $1`, [p.category])).rows[0] || (await q(`SELECT id FROM categories ORDER BY position LIMIT 1`)).rows[0];
+      await q(`INSERT INTO products (id, category_id, name, material, price_cents, note, active, position, created_at, updated_at) VALUES ($1,$2,$3,$4,$5,'',1,$6,$7,$7)`, [p.id, cat.id, p.name, p.material, cents(p.price), i - 1000, now]);
+      for (let k = 0; k < p.sizes.length; k++) {
+        const z = p.sizes[k];
+        await q(`INSERT INTO product_sizes (product_id, size, stock, position) VALUES ($1,$2,$3,$4)`, [p.id, z.size, z.stock, k]);
+        await q(`INSERT INTO stock_log (id, product_id, size, delta, stock_after, reason, ref, created_at) VALUES ($1,$2,$3,$4,$5,'alta novedades 18-12-2026','',$6)`, [uid(), p.id, z.size, z.stock, z.stock, now]);
+      }
+      for (let k = 0; k < p.images.length; k++) await q(`INSERT INTO product_images (id, product_id, url, position) VALUES ($1,$2,$3,$4)`, [uid(), p.id, p.images[k], k]);
+    }
+    // Código de Nerea: 10 % de descuento a sus clientas y 10 % de comisión para ella. Se quita el de Sofía.
+    if ((await q(`SELECT 1 FROM ambassadors WHERE code = 'NEREACONES'`)).rows.length) await q(`UPDATE ambassadors SET active = 1, percent = 10 WHERE code = 'NEREACONES'`);
+    else await q(`INSERT INTO ambassadors (id, code, name, email, phone, percent, active, notes, created_at) VALUES ($1,'NEREACONES','Nerea','','',10,1,'Código para sus clientas: 10 % de descuento',$2)`, [uid(), now]);
+    await q(`UPDATE ambassadors SET active = 0 WHERE code = 'SOFIAMAUDOS'`);
+    await q(`DELETE FROM meta WHERE key = 'disabled_codes'`);
+    await q(`INSERT INTO meta (key, value) VALUES ('disabled_codes', 'SOFIAMAUDOS')`);
+    await q(`INSERT INTO meta (key, value) VALUES ($1,$2)`, [NEW_KEY, now]);
+  });
+  console.log('[seed] novedades 18-12-2026 añadidas');
+  return true;
+}
+module.exports = { run, syncImages, ensureSizes, applyInventory, addNewProducts };

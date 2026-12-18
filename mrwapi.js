@@ -122,7 +122,7 @@ function buildTransm(o, cfg, opts = {}) {
       ['Nombre', String(o.customer_name || '').slice(0, 60)], ['Telefono', tel], ['Contacto', String(o.customer_name || '').slice(0, 60)], ['ALaAtencionDe', String(o.customer_name || '').slice(0, 60)],
       ['Observaciones', punto ? `Recogida en punto MRW ${pt.name || ''}`.slice(0, 120) : oficina ? 'Entrega en oficina MRW: el cliente pasa a recoger' : ''],
     ]],
-    ['DatosServicio', [['Fecha', fechaMadrid()], ['Referencia', o.id], ['EnFranquicia', avisoOf ? 'E' : 'N'], ['CodigoServicio', avisoOf ? cfg.servicePoint : cfg.serviceHome],
+    ['DatosServicio', [['Fecha', fechaMadrid()], ['Referencia', o.id], ['EnFranquicia', avisoOf ? 'E' : 'N'], ['CodigoServicio', ENV() === 'pruebas' ? (process.env.MRW_SERVICIO_PRUEBAS || '0205') : (avisoOf ? cfg.servicePoint : cfg.serviceHome)],
       ['NumeroBultos', '1'], ['Peso', String(kg)], ['EntregaSabado', 'N'], ['Reembolso', 'N'], notif.length ? ['Notificaciones', notif] : null]],
   ]]]);
 }
